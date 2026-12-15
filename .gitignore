@@ -1,0 +1,7 @@
+releases/
+output/
+*.itb
+*.bin
+*.sha256
+.DS_Store
+Thumbs.db

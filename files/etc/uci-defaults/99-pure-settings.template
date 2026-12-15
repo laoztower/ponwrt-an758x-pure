@@ -1,0 +1,146 @@
+#!/bin/sh
+
+LAN_IP="__LAN_IP__"
+IS_PON="__IS_PON__"
+
+# 1. 设置默认管理 IP 与 root 密码
+uci -q set network.lan.ipaddr="$LAN_IP"
+uci -q set network.globals.packet_steering='0'
+uci -q set network.@device[0].igmp_snooping='0'
+uci -q set network.wan.sourcefilter='0'
+uci -q commit network
+
+printf 'password\npassword\n' | passwd root >/dev/null 2>&1 || true
+
+if [ -f /etc/init.d/packet_steering ]; then
+    /etc/init.d/packet_steering disable 2>/dev/null || true
+    /etc/init.d/packet_steering stop 2>/dev/null || true
+fi
+
+# 2. Firewall4 默认启用硬件流卸载，关闭 FullCone
+uci -q batch <<'UCIEOF'
+set firewall.@defaults[0].flow_offloading='1'
+set firewall.@defaults[0].flow_offloading_hw='1'
+set firewall.@defaults[0].fullcone='0'
+commit firewall
+UCIEOF
+
+if ! uci -q get firewall.@zone[1].network | grep -qw 'wan_6'; then
+    uci -q add_list firewall.@zone[1].network='wan_6'
+    uci -q commit firewall
+fi
+
+# 3. LuCI 主题设为 Argon、中文界面与 uHTTPd HTTPS 监听
+uci -q batch <<'UCIEOF'
+set luci.themes.Argon='/luci-static/argon'
+set luci.main.mediaurlbase='/luci-static/argon'
+set luci.main.lang='zh_cn'
+commit luci
+set uhttpd.main.max_requests='16'
+set uhttpd.main.redirect_https='0'
+UCIEOF
+if [ -f /lib/libustream-ssl.so ] && { [ -x /usr/sbin/px5g ] || [ -x /usr/bin/openssl ] || { [ -s /etc/uhttpd.crt ] && [ -s /etc/uhttpd.key ]; }; } && [ -z "$(uci -q get uhttpd.main.listen_https)" ]; then
+    uci -q add_list uhttpd.main.listen_https='0.0.0.0:443'
+    uci -q add_list uhttpd.main.listen_https='[::]:443'
+fi
+uci -q commit uhttpd
+chmod -x /usr/libexec/rpcd/luci.airoha_npu.bak 2>/dev/null || true
+
+# 4. SSDP / WSD 组播免连接跟踪 (NOTRACK)
+if [ -z "$(uci -q get firewall.upnp_ssdp_notrack)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.upnp_ssdp_notrack=rule
+set firewall.upnp_ssdp_notrack.name='UPnP SSDP multicast discovery'
+set firewall.upnp_ssdp_notrack.src='lan'
+set firewall.upnp_ssdp_notrack.family='ipv4'
+set firewall.upnp_ssdp_notrack.proto='udp'
+set firewall.upnp_ssdp_notrack.dest_ip='239.255.255.250'
+set firewall.upnp_ssdp_notrack.dest_port='1900'
+set firewall.upnp_ssdp_notrack.target='NOTRACK'
+commit firewall
+UCIEOF
+fi
+if [ -z "$(uci -q get firewall.wsd_ipv4_notrack)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.wsd_ipv4_notrack=rule
+set firewall.wsd_ipv4_notrack.name='WSD IPv4 multicast discovery'
+set firewall.wsd_ipv4_notrack.src='lan'
+set firewall.wsd_ipv4_notrack.family='ipv4'
+set firewall.wsd_ipv4_notrack.proto='udp'
+set firewall.wsd_ipv4_notrack.dest_ip='239.255.255.250'
+set firewall.wsd_ipv4_notrack.dest_port='3702'
+set firewall.wsd_ipv4_notrack.target='NOTRACK'
+commit firewall
+UCIEOF
+fi
+if [ -z "$(uci -q get firewall.wsd_ipv6_notrack)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.wsd_ipv6_notrack=rule
+set firewall.wsd_ipv6_notrack.name='WSD IPv6 multicast discovery'
+set firewall.wsd_ipv6_notrack.src='lan'
+set firewall.wsd_ipv6_notrack.family='ipv6'
+set firewall.wsd_ipv6_notrack.proto='udp'
+set firewall.wsd_ipv6_notrack.dest_ip='ff02::c'
+set firewall.wsd_ipv6_notrack.dest_port='3702'
+set firewall.wsd_ipv6_notrack.target='NOTRACK'
+commit firewall
+UCIEOF
+fi
+
+# 5. 时区、日志大小与本地 NTP 服务
+uci -q batch <<'UCIEOF'
+set system.@system[0].timezone='CST-8'
+set system.@system[0].zonename='Asia/Shanghai'
+set system.@system[0].log_size='512'
+set system.ntp.enable_server='1'
+commit system
+UCIEOF
+/etc/init.d/system reload 2>/dev/null || true
+/etc/init.d/sysntpd restart 2>/dev/null || true
+
+if [ -z "$(uci -q get firewall.ntp_redirect)" ]; then
+    uci -q batch <<'UCIEOF'
+set firewall.ntp_redirect=redirect
+set firewall.ntp_redirect.name='Redirect-NTP'
+set firewall.ntp_redirect.src='lan'
+set firewall.ntp_redirect.proto='udp'
+set firewall.ntp_redirect.src_dport='123'
+set firewall.ntp_redirect.target='DNAT'
+commit firewall
+UCIEOF
+fi
+
+# 6. LAN IPv6 RA Path MTU=1492
+if uci -q get dhcp.lan >/dev/null 2>&1; then
+    uci -q set dhcp.lan.ra_mtu='1492'
+    uci -q commit dhcp
+fi
+
+# 7. 光猫版 PON 配置自动守护
+if [ "$IS_PON" = "1" ]; then
+    SYSUPGRADE_CONF="/etc/sysupgrade.conf"
+    for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt"; do
+        if ! grep -q "^$path$" "$SYSUPGRADE_CONF" 2>/dev/null; then
+            echo "$path" >> "$SYSUPGRADE_CONF"
+        fi
+    done
+    if [ -x /usr/sbin/backup-fiberhome-pon.sh ] && [ -f /etc/config/pon ]; then
+        /usr/sbin/backup-fiberhome-pon.sh 2>/dev/null || true
+    elif [ -x /usr/sbin/restore-fiberhome-pon.sh ] && [ ! -s /etc/config/pon ] && [ -f /etc/fiberhome_pon_backup.uci ]; then
+        /usr/sbin/restore-fiberhome-pon.sh 2>/dev/null || true
+    fi
+fi
+
+# 8. 清理旧版无线过短 max_inactivity=60
+if [ -f /etc/config/wireless ]; then
+    WIRELESS_CHANGED=0
+    for sec in $(uci -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+        if [ "$(uci -q get "wireless.${sec}.max_inactivity")" = "60" ]; then
+            uci -q delete "wireless.${sec}.max_inactivity"
+            WIRELESS_CHANGED=1
+        fi
+    done
+    [ "$WIRELESS_CHANGED" = "1" ] && uci -q commit wireless
+fi
+
+exit 0
