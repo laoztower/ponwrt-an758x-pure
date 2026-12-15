@@ -397,6 +397,15 @@ if is_pon == "0":
 Path(".config").write_text("\n".join(lines) + "\n", encoding="utf-8")
 PYEOF
 
+if [ "$TARGET_PREFIX" = "airoha_an7583" ] && [ -f "target/linux/airoha/an7583/config-6.18" ]; then
+    if ! grep -q "CONFIG_NET_AIROHA_SOC_WED" target/linux/airoha/an7583/config-6.18; then
+        echo "# CONFIG_NET_AIROHA_SOC_WED is not set" >> target/linux/airoha/an7583/config-6.18
+    fi
+    if ! grep -q "CONFIG_NET_MEDIATEK_WED_COMMON" target/linux/airoha/an7583/config-6.18; then
+        echo "# CONFIG_NET_MEDIATEK_WED_COMMON is not set" >> target/linux/airoha/an7583/config-6.18
+    fi
+fi
+
 make defconfig
 
 # 8. 硬断言校验
