@@ -48,6 +48,15 @@ case "$VARIANT" in
         TARGET_PREFIX="airoha_an7583"
         DEVICES="nokia_xg-040g-mf-ubi nokia_xg-040g-mf"
         ;;
+    xg-040g-mf-router)
+        LAN_IP="192.168.6.1"
+        IS_PON="0"
+        HAS_WIFI="0"
+        HAS_USB="0"
+        BASE_CONFIG="configs/an7583.config"
+        TARGET_PREFIX="airoha_an7583"
+        DEVICES="nokia_xg-040g-mf-ubi nokia_xg-040g-mf"
+        ;;
     *)
         echo "Error: Unknown variant '$VARIANT'" >&2
         exit 1
@@ -147,7 +156,7 @@ if [ "$IS_PON" = "1" ]; then
         ./scripts/feeds install -p pon_userspace -f || true
     fi
 else
-    echo "--> Stripping PON and USB from HG5585F-CU router build..."
+    echo "--> Stripping PON and USB from $VARIANT router build..."
     rm -f ./target/linux/airoha/base-files/etc/board.d/03_pon_data
     rm -rf \
         ./files/etc/init.d/airoha-pond \
@@ -159,8 +168,10 @@ else
         ./files/www/luci-static/resources/view/pon \
         2>/dev/null || true
 
-    # 修改 an7581.mk 中 fiberhome_hg5585f-common，移除 PON 与 USB 依赖包
-    python3 - <<'PYEOF'
+    case "$VARIANT" in
+        hg5585f-cu-router)
+            # 修改 an7581.mk 中 fiberhome_hg5585f-common，移除 PON 与 USB 依赖包
+            python3 - <<'PYEOF'
 from pathlib import Path
 import re
 
@@ -182,10 +193,10 @@ new_pkgs = (
 mk_path.write_text(text[:m.start(2)] + new_pkgs + text[m.end(2):], encoding="utf-8")
 PYEOF
 
-    # 在 HG5585F-CU DTS 末尾禁用光口与 USB 控制器节点
-    CU_DTS="target/linux/airoha/dts/an7581-fiberhome-hg5585f-cu.dts"
-    if ! grep -q "pure-router-disable-pon-usb" "$CU_DTS"; then
-        cat >> "$CU_DTS" <<'DTSEOF'
+            # 在 HG5585F-CU DTS 末尾禁用光口与 USB 控制器节点
+            CU_DTS="target/linux/airoha/dts/an7581-fiberhome-hg5585f-cu.dts"
+            if ! grep -q "pure-router-disable-pon-usb" "$CU_DTS"; then
+                cat >> "$CU_DTS" <<'DTSEOF'
 
 /* pure-router-disable-pon-usb */
 &hg5585f_bosa {
@@ -216,10 +227,10 @@ PYEOF
 	status = "disabled";
 };
 DTSEOF
-    fi
+            fi
 
-    # 将 HG5585F-CU 默认网口分配改为 lan1=WAN, lan2~lan4=LAN
-    python3 - <<'PYEOF'
+            # 将 HG5585F-CU 默认网口分配改为 lan1=WAN, lan2~lan4=LAN
+            python3 - <<'PYEOF'
 from pathlib import Path
 
 net_path = Path("target/linux/airoha/an7581/base-files/etc/board.d/02_network")
@@ -238,6 +249,82 @@ if old not in cu_block:
 new_block = cu_block.replace(old, 'ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "lan1"', 1)
 net_path.write_text(text[:cu_idx] + new_block + text[sub_end:], encoding="utf-8")
 PYEOF
+            ;;
+        xg-040g-mf-router)
+            # 修改 an7583.mk 中 nokia_xg-040g-mf-common，移除 PON 与 USB 依赖包
+            python3 - <<'PYEOF'
+from pathlib import Path
+import re
+
+mk_path = Path("target/linux/airoha/image/an7583.mk")
+text = mk_path.read_text(encoding="utf-8")
+pattern = re.compile(
+    r"(define Device/nokia_xg-040g-mf-common.*?DEVICE_PACKAGES := )(.*?)(\nendef)",
+    re.DOTALL,
+)
+m = pattern.search(text)
+if not m:
+    raise SystemExit("Failed to find Device/nokia_xg-040g-mf-common in an7583.mk")
+
+new_pkgs = "kmod-phy-airoha-en8811h"
+mk_path.write_text(text[:m.start(2)] + new_pkgs + text[m.end(2):], encoding="utf-8")
+PYEOF
+
+            # 在 XG-040G-MF common DTSI 末尾禁用光模块/PON 与 USB 节点
+            MF_DTSI="target/linux/airoha/dts/an7583-nokia_xg-040g-mf-common.dtsi"
+            if ! grep -q "pure-router-disable-pon-usb" "$MF_DTSI"; then
+                cat >> "$MF_DTSI" <<'DTSEOF'
+
+/* pure-router-disable-pon-usb */
+&en7572 {
+	status = "disabled";
+};
+
+&i2c0 {
+	status = "disabled";
+};
+
+&pon_pcs {
+	status = "disabled";
+};
+
+&xpon_mac {
+	status = "disabled";
+};
+
+&gdm2 {
+	status = "disabled";
+};
+
+&usb0 {
+	status = "disabled";
+};
+
+&usb_phy {
+	status = "disabled";
+};
+DTSEOF
+            fi
+
+            # 将 XG-040G-MF 默认网口分配改为 lan1(2.5G)=WAN, lan2~lan4(1G)=LAN
+            python3 - <<'PYEOF'
+from pathlib import Path
+
+net_path = Path("target/linux/airoha/an7583/base-files/etc/board.d/02_network")
+text = net_path.read_text(encoding="utf-8")
+old = 'ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "pon0"'
+mf_idx = text.find("nokia,xg-040g-mf")
+if mf_idx == -1:
+    raise SystemExit("Failed to find nokia,xg-040g-mf in an7583 02_network")
+sub_end = text.find(";;", mf_idx)
+mf_block = text[mf_idx:sub_end]
+if old not in mf_block:
+    raise SystemExit("Failed to find default lan/wan line in nokia,xg-040g-mf block")
+new_block = mf_block.replace(old, 'ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "lan1"', 1)
+net_path.write_text(text[:mf_idx] + new_block + text[sub_end:], encoding="utf-8")
+PYEOF
+            ;;
+    esac
 fi
 
 # 5. 无无线机型彻底清理 files/ 中的无线配置与脚本
@@ -322,6 +409,7 @@ drop_prefixes = (
     "CONFIG_PACKAGE_kmod-sched-cake",
     "CONFIG_PACKAGE_sing-box",
     "CONFIG_PACKAGE_momo",
+    "CONFIG_PACKAGE_msd_lite",
 )
 
 if has_wifi == "0":
@@ -351,10 +439,12 @@ if has_usb == "0":
 if is_pon == "0":
     drop_prefixes += (
         "CONFIG_PACKAGE_kmod-airoha-xpon",
+        "CONFIG_PACKAGE_kmod-airoha-pon-frontend",
         "CONFIG_PACKAGE_kmod-airoha-paged-bosa",
         "CONFIG_PACKAGE_kmod-airoha-en7572",
         "CONFIG_PACKAGE_airoha-pon",
         "CONFIG_PACKAGE_luci-app-pon",
+        "CONFIG_PACKAGE_luci-i18n-pon-zh-cn",
     )
 
 lines = []
@@ -414,12 +504,23 @@ else:
     else:
         lines.append("CONFIG_PACKAGE_airoha-an7583-npu-firmware=y")
 
-if is_pon == "0":
+if is_pon == "1":
+    lines.append("")
+    lines.append("# Enable PON LuCI & stack for ONT builds")
+    for pkg in (
+        "luci-app-pon", "luci-i18n-pon-zh-cn",
+        "kmod-airoha-pon-frontend", "kmod-airoha-xpon",
+        "airoha-ponctl", "airoha-pond", "airoha-pon-debug",
+    ):
+        lines.append(f"CONFIG_PACKAGE_{pkg}=y")
+else:
     lines.append("")
     lines.append("# Disable PON stack for pure router")
     for pkg in (
-        "kmod-airoha-xpon", "kmod-airoha-paged-bosa", "kmod-airoha-en7572",
-        "airoha-ponctl", "airoha-pond",
+        "kmod-airoha-xpon", "kmod-airoha-pon-frontend",
+        "kmod-airoha-paged-bosa", "kmod-airoha-en7572",
+        "airoha-ponctl", "airoha-pond", "airoha-pon-debug",
+        "luci-app-pon", "luci-i18n-pon-zh-cn",
     ):
         lines.append(f"# CONFIG_PACKAGE_{pkg} is not set")
 
@@ -449,7 +550,18 @@ grep -q '^CONFIG_PACKAGE_luci-app-airoha-npu=y$' .config
 
 if [ "$IS_PON" = "0" ]; then
     ! grep -q '^CONFIG_PACKAGE_kmod-airoha-xpon=y$' .config
+    ! grep -q '^CONFIG_PACKAGE_kmod-airoha-pon-frontend=y$' .config
+    ! grep -q '^CONFIG_PACKAGE_kmod-airoha-en7572=y$' .config
+    ! grep -q '^CONFIG_PACKAGE_kmod-airoha-paged-bosa=y$' .config
+    ! grep -q '^CONFIG_PACKAGE_airoha-ponctl=y$' .config
     ! grep -q '^CONFIG_PACKAGE_airoha-pond=y$' .config
+    ! grep -q '^CONFIG_PACKAGE_luci-app-pon=y$' .config
+else
+    grep -q '^CONFIG_PACKAGE_luci-app-pon=y$' .config
+    grep -q '^CONFIG_PACKAGE_luci-i18n-pon-zh-cn=y$' .config
+    grep -q '^CONFIG_PACKAGE_kmod-airoha-xpon=y$' .config
+    grep -q '^CONFIG_PACKAGE_airoha-pond=y$' .config
+    grep -q '^CONFIG_PACKAGE_airoha-ponctl=y$' .config
 fi
 if [ "$HAS_USB" = "0" ]; then
     ! grep -q '^CONFIG_PACKAGE_kmod-usb3=y$' .config

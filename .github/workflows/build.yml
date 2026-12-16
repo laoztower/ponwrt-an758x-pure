@@ -38,13 +38,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: hg5585f-cu-router
-            subtarget: an7581
           - variant: hg5585f-cu-pon
             subtarget: an7581
           - variant: xg-040g-md-pon
             subtarget: an7581
           - variant: xg-040g-mf-pon
+            subtarget: an7583
+          - variant: xg-040g-mf-router
             subtarget: an7583
 
     env:
@@ -205,14 +205,15 @@ jobs:
 
           - 默认主题：`luci-theme-argon`（简体中文 + HTTPS 443）
           - 已保留：`luci-app-airoha-npu`、内核 `eBPF / BTF`、OpenWrt 基础架构与常用底层网络模块
+          - 已修复：光猫版完整启用 `luci-app-pon`（修复 PON 状态页 404）；默认 LAN IP 与 root 密码在构建期注入，保留完整 `/24` 掩码
           - 已移除：所有第三方多余插件与非必要主题
 
           | 变体前缀 | 适用机型 | 类型 | 默认管理 IP | 默认密码 | 说明 |
           | :--- | :--- | :--- | :--- | :--- | :--- |
-          | `hg5585f-cu-router` | 烽火 HG5585F-CU | 纯路由器 | `192.168.6.1` | `password` | `lan1` 为 WAN 口；去除 PON 光口与 USB |
           | `hg5585f-cu-pon` | 烽火 HG5585F-CU | 光猫版 | `192.168.1.1` | `password` | 完整 PON + Wi-Fi 6 (98K NPU) + USB 3.0/2.0 存储 |
           | `xg-040g-md-pon` | 诺基亚 XG-040G-MD | 光猫版 | `192.168.1.1` | `password` | 完整 PON + 2.5G + USB 3.0/2.0 存储；无无线 |
           | `xg-040g-mf-pon` | 诺基亚 XG-040G-MF | 光猫版 | `192.168.1.1` | `password` | AN7583 完整 PON + 2.5G + USB 3.0/2.0 存储；无无线 |
+          | `xg-040g-mf-router` | 诺基亚 XG-040G-MF | 纯路由器 | `192.168.6.1` | `password` | AN7583；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
           EOF
 
       - name: Upload to GitHub Release

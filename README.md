@@ -6,10 +6,10 @@
 
 | 变体 | 机型 | 角色 | 默认 IP | 密码 | 核心特性 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `hg5585f-cu-router` | 烽火 HG5585F-CU | 纯路由器 | `192.168.6.1` | `password` | `lan1` 为 WAN，`lan2-4` 为 LAN；彻底移除 PON 与 USB |
 | `hg5585f-cu-pon` | 烽火 HG5585F-CU | 光猫版 | `192.168.1.1` | `password` | 保留完整 PON + Wi-Fi 6 (98K NPU) + USB 3.0/2.0 存储 |
 | `xg-040g-md-pon` | 诺基亚 XG-040G-MD | 光猫版 | `192.168.1.1` | `password` | 保留完整 PON + 2.5G + USB 3.0/2.0 存储；彻底移除无线 |
 | `xg-040g-mf-pon` | 诺基亚 XG-040G-MF | 光猫版 | `192.168.1.1` | `password` | AN7583 平台；完整 PON + 2.5G + USB 3.0/2.0 存储；彻底移除无线 |
+| `xg-040g-mf-router` | 诺基亚 XG-040G-MF | 纯路由器 | `192.168.6.1` | `password` | AN7583 平台；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；彻底移除无线、PON 与 USB |
 
 ## 共同纯净规范
 
