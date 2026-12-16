@@ -1,16 +1,12 @@
 #!/bin/sh
 
-LAN_IP="__LAN_IP__"
 IS_PON="__IS_PON__"
 
-# 1. 设置默认管理 IP 与 root 密码
-uci -q set network.lan.ipaddr="$LAN_IP"
+# 1. 基础网络调优（LAN IP 与 root 密码已在构建期通过 config_generate 与 shadow 预设）
 uci -q set network.globals.packet_steering='0'
 uci -q set network.@device[0].igmp_snooping='0'
 uci -q set network.wan.sourcefilter='0'
 uci -q commit network
-
-printf 'password\npassword\n' | passwd root >/dev/null 2>&1 || true
 
 if [ -f /etc/init.d/packet_steering ]; then
     /etc/init.d/packet_steering disable 2>/dev/null || true

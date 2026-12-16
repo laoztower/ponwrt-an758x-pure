@@ -148,6 +148,7 @@ if [ "$IS_PON" = "1" ]; then
     fi
 else
     echo "--> Stripping PON and USB from HG5585F-CU router build..."
+    rm -f ./target/linux/airoha/base-files/etc/board.d/03_pon_data
     rm -rf \
         ./files/etc/init.d/airoha-pond \
         ./files/usr/libexec/airoha-pon-debug \
@@ -188,6 +189,10 @@ PYEOF
 
 /* pure-router-disable-pon-usb */
 &hg5585f_bosa {
+	status = "disabled";
+};
+
+&i2c0 {
 	status = "disabled";
 };
 
@@ -252,10 +257,34 @@ mkdir -p ./files/usr/libexec ./files/etc/uci-defaults
 cp "$OVERLAY_DIR/files/usr/libexec/ponwrt-net-tuning.sh" ./files/usr/libexec/ponwrt-net-tuning.sh
 chmod 0755 ./files/usr/libexec/ponwrt-net-tuning.sh
 
-sed -e "s/__LAN_IP__/${LAN_IP}/g" -e "s/__IS_PON__/${IS_PON}/g" \
+sed -e "s/__IS_PON__/${IS_PON}/g" \
     "$OVERLAY_DIR/files/etc/uci-defaults/99-pure-settings.template" \
     > ./files/etc/uci-defaults/99-pure-settings
 chmod 0755 ./files/etc/uci-defaults/99-pure-settings
+
+# 6.1 构建期写入默认 LAN IP 与 root 密码（避免 uci-defaults 破坏 CIDR 掩码导致 netifd 无法配 IP）
+python3 - "$LAN_IP" <<'PYEOF'
+import pathlib, subprocess, sys
+
+lan_ip = sys.argv[1]
+if lan_ip != "192.168.1.1":
+    cfg_gen = pathlib.Path("package/base-files/files/bin/config_generate")
+    text = cfg_gen.read_text(encoding="utf-8")
+    assert '"192.168.1.1"' in text, 'Default LAN IP "192.168.1.1" not found in config_generate'
+    text = text.replace('"192.168.1.1"', f'"{lan_ip}"', 1)
+    cfg_gen.write_text(text, encoding="utf-8")
+    print(f"Updated config_generate default LAN IP to {lan_ip}")
+
+shadow_path = pathlib.Path("package/base-files/files/etc/shadow")
+pw_hash = subprocess.check_output(["openssl", "passwd", "-6", "password"], text=True).strip()
+assert pw_hash.startswith("$6$"), f"Unexpected hash format: {pw_hash}"
+lines = shadow_path.read_text(encoding="utf-8").splitlines()
+assert lines and lines[0].startswith("root:"), f"Unexpected root shadow line: {lines[0] if lines else ''}"
+lines[0] = f"root:{pw_hash}:20000:0:99999:7:::"
+assert len(lines[0].split(":")) == 9, "Shadow entry must have 9 fields"
+shadow_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+print("Updated package/base-files/files/etc/shadow root password to 'password'")
+PYEOF
 
 # 7. 生成 .config
 echo "--> Generating .config from $BASE_CONFIG..."
