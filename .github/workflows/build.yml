@@ -3,6 +3,15 @@ name: Build Pure PonWrt (HG5585F-CU / HG5585F-CT / XG-040G-MD / XG-040G-MF)
 on:
   workflow_dispatch:
     inputs:
+      target_scope:
+        description: '编译目标范围'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - an7583
+          - an7581
       upload_release:
         description: '发布固件到 GitHub Releases'
         required: false
@@ -19,6 +28,7 @@ on:
     paths:
       - 'configs/**'
       - 'files/**'
+      - 'patches/**'
       - 'scripts/**'
       - '.github/workflows/build.yml'
 
@@ -27,8 +37,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare-matrix:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      scope: ${{ steps.set-matrix.outputs.scope }}
+    steps:
+      - name: Select matrix targets
+        id: set-matrix
+        run: |
+          SCOPE="${{ github.event.inputs.target_scope || 'all' }}"
+          echo "scope=${SCOPE}" >> "$GITHUB_OUTPUT"
+          case "$SCOPE" in
+            an7583)
+              echo 'matrix={"include":[{"variant":"xg-040g-mf-pon","subtarget":"an7583"},{"variant":"xg-040g-mf-router","subtarget":"an7583"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            an7581)
+              echo 'matrix={"include":[{"variant":"hg5585f-cu-pon","subtarget":"an7581"},{"variant":"hg5585f-cu-router","subtarget":"an7581"},{"variant":"hg5585f-ct-pon","subtarget":"an7581"},{"variant":"hg5585f-ct-router","subtarget":"an7581"},{"variant":"xg-040g-md-pon","subtarget":"an7581"},{"variant":"xg-040g-md-router","subtarget":"an7581"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo 'matrix={"include":[{"variant":"hg5585f-cu-pon","subtarget":"an7581"},{"variant":"hg5585f-cu-router","subtarget":"an7581"},{"variant":"hg5585f-ct-pon","subtarget":"an7581"},{"variant":"hg5585f-ct-router","subtarget":"an7581"},{"variant":"xg-040g-md-pon","subtarget":"an7581"},{"variant":"xg-040g-md-router","subtarget":"an7581"},{"variant":"xg-040g-mf-pon","subtarget":"an7583"},{"variant":"xg-040g-mf-router","subtarget":"an7583"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
   build:
     name: Build ${{ matrix.variant }}
+    needs: [prepare-matrix]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -36,24 +71,7 @@ jobs:
       actions: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - variant: hg5585f-cu-pon
-            subtarget: an7581
-          - variant: hg5585f-cu-router
-            subtarget: an7581
-          - variant: hg5585f-ct-pon
-            subtarget: an7581
-          - variant: hg5585f-ct-router
-            subtarget: an7581
-          - variant: xg-040g-md-pon
-            subtarget: an7581
-          - variant: xg-040g-md-router
-            subtarget: an7581
-          - variant: xg-040g-mf-pon
-            subtarget: an7583
-          - variant: xg-040g-mf-router
-            subtarget: an7583
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
 
     env:
       CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
@@ -124,7 +142,7 @@ jobs:
             openwrt/.ccache
             openwrt/staging_dir/host*
             openwrt/staging_dir/tool*
-          key: ${{ env.BUILD_CACHE_PREFIX }}-${{ steps.upstream.outputs.sha }}-${{ hashFiles('overlay/configs/**', 'overlay/scripts/**') }}
+          key: ${{ env.BUILD_CACHE_PREFIX }}-${{ steps.upstream.outputs.sha }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/scripts/**') }}
           restore-keys: |
             ${{ env.BUILD_CACHE_PREFIX }}-
 
@@ -142,7 +160,8 @@ jobs:
         run: |
           sed -i 's/\r$//' overlay/scripts/prepare.sh \
             overlay/files/etc/uci-defaults/99-pure-settings.template \
-            overlay/files/usr/libexec/ponwrt-net-tuning.sh
+            overlay/files/usr/libexec/ponwrt-net-tuning.sh \
+            overlay/patches/*.patch
           chmod +x overlay/scripts/prepare.sh
           bash overlay/scripts/prepare.sh openwrt "${{ matrix.variant }}"
 
@@ -164,7 +183,7 @@ jobs:
             openwrt/.ccache
             openwrt/staging_dir/host*
             openwrt/staging_dir/tool*
-          key: ${{ env.BUILD_CACHE_PREFIX }}-${{ steps.upstream.outputs.sha }}-${{ hashFiles('overlay/configs/**', 'overlay/scripts/**') }}
+          key: ${{ env.BUILD_CACHE_PREFIX }}-${{ steps.upstream.outputs.sha }}-${{ hashFiles('overlay/configs/**', 'overlay/patches/**', 'overlay/scripts/**') }}
 
       - name: Package artifacts
         run: |
@@ -187,7 +206,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [prepare-matrix, build]
     if: success() && github.ref == 'refs/heads/main' && github.event.inputs.upload_release != 'false'
     runs-on: ubuntu-24.04
     permissions:
@@ -202,39 +221,67 @@ jobs:
 
       - name: Generate checksums and release notes
         id: meta
+        env:
+          BUILD_SCOPE: ${{ needs.prepare-matrix.outputs.scope }}
         run: |
           TS=$(date +'%Y.%m.%d-%H%M')
-          TAG="v${TS}"
-          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "release_name=Pure PonWrt AN758x (${TAG})" >> "$GITHUB_OUTPUT"
+          if [ "$BUILD_SCOPE" = "an7583" ]; then
+            TAG="v${TS}-an7583"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "release_name=Pure PonWrt AN7583 Thermal Fix (${TAG})" >> "$GITHUB_OUTPUT"
+          elif [ "$BUILD_SCOPE" = "an7581" ]; then
+            TAG="v${TS}-an7581"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "release_name=Pure PonWrt AN7581 (${TAG})" >> "$GITHUB_OUTPUT"
+          else
+            TAG="v${TS}"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "release_name=Pure PonWrt AN758x (${TAG})" >> "$GITHUB_OUTPUT"
+          fi
 
           mkdir -p release-files
           mv all-artifacts/* release-files/
           (cd release-files && sha256sum *.itb *.bin *.fip 2>/dev/null > sha256sums.txt || true)
 
-          cat > release_notes.md << 'EOF'
-          ## 纯净版固件说明（基于 `wuziwei/ponwrt-AN7581` 最新 master + `pbs05/ponwrt` Linux 6.18.67）
+          if [ "$BUILD_SCOPE" = "an7583" ]; then
+            cat > release_notes.md << 'EOF'
+            ## AN7583 温度驱动修复版（基于 `wuziwei/ponwrt-AN7581` 最新 master + `pbs05/ponwrt` Linux 6.18.67）
 
-          - 默认主题：`luci-theme-argon`（简体中文 + HTTPS 443）
-          - 已保留：`luci-app-airoha-npu` v1.4.0（含中文界面，且 `ponwrt-net-tuning.sh` 不再覆写用户 CPU 调频策略）、内核 `eBPF / BTF`、OpenWrt 基础架构与常用底层网络模块
-          - 关键修复：
-            - 适配 `immortalwrt/packages` 移除 `lang/rust`：光猫版迁移 `pon_userspace` 至核心 `include/rust-package.mk` 并启用预编译 Rust 工具链
-            - 严格应用上游最新 PON 补丁（`05` XG-PON RX MBI 溢出恢复默认开启、`09` O5 ranging ACK 修复、`10` 硬件组播 GEM 门控、`13` 拦截不支持制式，以及 `01/02/03/07/08/11/12`）
-            - 光猫版完整启用 `luci-app-pon`、`airoha-pon-debug` 等（防 PON 状态页 404）
-            - 构建期注入默认 LAN IP 与 root 密码，保留完整 `/24` 掩码，并在 `uci-defaults` 保底开启 `dhcp.lan.ignore='0'`
-          - 已移除：所有第三方多余插件与非必要主题（含 `luci-app-iptv`）
+            - **关键修复**：修复 `drivers/thermal/airoha_thermal.c` 与 `an7583.dtsi` 不匹配导致无温度传感器的问题（匹配 `airoha,an7583-thermal` 并读取父节点 `syscon@1fa20000` regmap），恢复 3 路温度（`cpu-thermal` / `gbe-thermal` / `cpu-die-thermal`）
+            - **旁路由保护**：`99-pure-settings` 仅在未配置时设置 `dhcp.lan.ignore` 与 `flow_offloading`，保留配置升级不再覆写旁路由自定义设置
+            - 默认主题：`luci-theme-argon`（简体中文 + HTTPS 443）；保留 `luci-app-airoha-npu` v1.4.0
 
-          | 变体前缀 | 适用机型 | 类型 | 默认管理 IP | 默认密码 | 说明 |
-          | :--- | :--- | :--- | :--- | :--- | :--- |
-          | `hg5585f-cu-pon` | 烽火 HG5585F-CU | 光猫版 | `192.168.1.1` | `password` | AN7581；完整 PON + Wi-Fi 6 (98K NPU) + USB 3.0/2.0 |
-          | `hg5585f-cu-router` | 烽火 HG5585F-CU | 纯路由器 | `192.168.6.1` | `password` | AN7581；`lan1` 为 WAN，`lan2-4` 为 LAN；Wi-Fi 6；移除 PON 与 USB |
-          | `hg5585f-ct-pon` | 烽火 HG5585F-CT | 光猫版 | `192.168.1.1` | `password` | AN7581；完整 PON + 2.5G GPY211 + Wi-Fi 6 (98K NPU) + USB |
-          | `hg5585f-ct-router` | 烽火 HG5585F-CT | 纯路由器 | `192.168.6.1` | `password` | AN7581；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；Wi-Fi 6；移除 PON 与 USB |
-          | `xg-040g-md-pon` | 诺基亚 XG-040G-MD | 光猫版 | `192.168.1.1` | `password` | AN7581；完整 PON + 2.5G EN8811H + USB 3.0/2.0；无无线 |
-          | `xg-040g-md-router` | 诺基亚 XG-040G-MD | 纯路由器 | `192.168.6.1` | `password` | AN7581；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
-          | `xg-040g-mf-pon` | 诺基亚 XG-040G-MF | 光猫版 | `192.168.1.1` | `password` | AN7583；完整 PON + 2.5G EN8811H + USB 3.0/2.0；无无线 |
-          | `xg-040g-mf-router` | 诺基亚 XG-040G-MF | 纯路由器 | `192.168.6.1` | `password` | AN7583；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
-          EOF
+            | 变体前缀 | 适用机型 | 类型 | 默认管理 IP | 默认密码 | 说明 |
+            | :--- | :--- | :--- | :--- | :--- | :--- |
+            | `xg-040g-mf-pon` | 诺基亚 XG-040G-MF | 光猫版 | `192.168.1.1` | `password` | AN7583；完整 PON + 2.5G EN8811H + USB 3.0/2.0；无无线 |
+            | `xg-040g-mf-router` | 诺基亚 XG-040G-MF | 纯路由器 | `192.168.6.1` | `password` | AN7583；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
+            EOF
+          else
+            cat > release_notes.md << 'EOF'
+            ## 纯净版固件说明（基于 `wuziwei/ponwrt-AN7581` 最新 master + `pbs05/ponwrt` Linux 6.18.67）
+
+            - 默认主题：`luci-theme-argon`（简体中文 + HTTPS 443）
+            - 已保留：`luci-app-airoha-npu` v1.4.0（含中文界面，且 `ponwrt-net-tuning.sh` 不再覆写用户 CPU 调频策略）、内核 `eBPF / BTF`、OpenWrt 基础架构与常用底层网络模块
+            - 关键修复：
+              - 适配 `immortalwrt/packages` 移除 `lang/rust`：光猫版迁移 `pon_userspace` 至核心 `include/rust-package.mk` 并启用预编译 Rust 工具链
+              - 修复 AN7583 温度驱动 `compatible` 与父节点 `syscon` regmap 匹配问题
+              - 严格应用上游最新 PON 补丁（`05` XG-PON RX MBI 溢出恢复默认开启、`09` O5 ranging ACK 修复、`10` 硬件组播 GEM 门控、`13` 拦截不支持制式，以及 `01/02/03/07/08/11/12`）
+              - 光猫版完整启用 `luci-app-pon`、`airoha-pon-debug` 等（防 PON 状态页 404）
+              - 构建期注入默认 LAN IP 与 root 密码，保留完整 `/24` 掩码，且 `99-pure-settings` 不再覆写已存在的 `dhcp.lan.ignore` 与 `flow_offloading`
+            - 已移除：所有第三方多余插件与非必要主题（含 `luci-app-iptv`）
+
+            | 变体前缀 | 适用机型 | 类型 | 默认管理 IP | 默认密码 | 说明 |
+            | :--- | :--- | :--- | :--- | :--- | :--- |
+            | `hg5585f-cu-pon` | 烽火 HG5585F-CU | 光猫版 | `192.168.1.1` | `password` | AN7581；完整 PON + Wi-Fi 6 (98K NPU) + USB 3.0/2.0 |
+            | `hg5585f-cu-router` | 烽火 HG5585F-CU | 纯路由器 | `192.168.6.1` | `password` | AN7581；`lan1` 为 WAN，`lan2-4` 为 LAN；Wi-Fi 6；移除 PON 与 USB |
+            | `hg5585f-ct-pon` | 烽火 HG5585F-CT | 光猫版 | `192.168.1.1` | `password` | AN7581；完整 PON + 2.5G GPY211 + Wi-Fi 6 (98K NPU) + USB |
+            | `hg5585f-ct-router` | 烽火 HG5585F-CT | 纯路由器 | `192.168.6.1` | `password` | AN7581；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；Wi-Fi 6；移除 PON 与 USB |
+            | `xg-040g-md-pon` | 诺基亚 XG-040G-MD | 光猫版 | `192.168.1.1` | `password` | AN7581；完整 PON + 2.5G EN8811H + USB 3.0/2.0；无无线 |
+            | `xg-040g-md-router` | 诺基亚 XG-040G-MD | 纯路由器 | `192.168.6.1` | `password` | AN7581；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
+            | `xg-040g-mf-pon` | 诺基亚 XG-040G-MF | 光猫版 | `192.168.1.1` | `password` | AN7583；完整 PON + 2.5G EN8811H + USB 3.0/2.0；无无线 |
+            | `xg-040g-mf-router` | 诺基亚 XG-040G-MF | 纯路由器 | `192.168.6.1` | `password` | AN7583；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
+            EOF
+          fi
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2

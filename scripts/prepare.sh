@@ -530,6 +530,11 @@ if [ "$TARGET_PREFIX" = "airoha_an7583" ]; then
         ./files/lib/firmware/airoha/en7581_npu_data.bin \
         ./files/lib/firmware/airoha/en7581_npu_rv32.bin \
         2>/dev/null || true
+    if [ -f "$OVERLAY_DIR/patches/999-thermal-airoha-fix-an7583-compatible-and-parent-syscon.patch" ]; then
+        echo "--> Installing AN7583 thermal driver compatible/parent-syscon fix patch..."
+        cp "$OVERLAY_DIR/patches/999-thermal-airoha-fix-an7583-compatible-and-parent-syscon.patch" \
+           ./target/linux/airoha/patches-6.18/999-thermal-airoha-fix-an7583-compatible-and-parent-syscon.patch
+    fi
 fi
 
 # 6. 注入纯净版网络调优与首次启动 UCI 脚本
