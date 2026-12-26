@@ -255,7 +255,7 @@ jobs:
             | :--- | :--- | :--- | :--- | :--- | :--- |
             | `xg-040g-mf-pon` | 诺基亚 XG-040G-MF | 光猫版 | `192.168.1.1` | `password` | AN7583；完整 PON + 2.5G EN8811H + USB 3.0/2.0；无无线 |
             | `xg-040g-mf-router` | 诺基亚 XG-040G-MF | 纯路由器 | `192.168.6.1` | `password` | AN7583；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
-            EOF
+EOF
           else
             cat > release_notes.md << 'EOF'
             ## 纯净版固件说明（基于 `wuziwei/ponwrt-AN7581` 最新 master + `pbs05/ponwrt` Linux 6.18.67）
@@ -280,7 +280,7 @@ jobs:
             | `xg-040g-md-router` | 诺基亚 XG-040G-MD | 纯路由器 | `192.168.6.1` | `password` | AN7581；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
             | `xg-040g-mf-pon` | 诺基亚 XG-040G-MF | 光猫版 | `192.168.1.1` | `password` | AN7583；完整 PON + 2.5G EN8811H + USB 3.0/2.0；无无线 |
             | `xg-040g-mf-router` | 诺基亚 XG-040G-MF | 纯路由器 | `192.168.6.1` | `password` | AN7583；`lan1` (2.5G) 为 WAN，`lan2-4` (千兆) 为 LAN；移除无线、PON 与 USB |
-            EOF
+EOF
           fi
 
       - name: Upload to GitHub Release
