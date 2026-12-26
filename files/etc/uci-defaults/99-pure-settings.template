@@ -109,6 +109,7 @@ fi
 # 6. LAN IPv6 RA Path MTU=1492
 if uci -q get dhcp.lan >/dev/null 2>&1; then
     uci -q set dhcp.lan.ra_mtu='1492'
+    uci -q set dhcp.lan.ignore='0'
     uci -q commit dhcp
 fi
 

@@ -30,6 +30,33 @@ case "$VARIANT" in
         TARGET_PREFIX="airoha_an7581"
         DEVICES="fiberhome_hg5585f-cu"
         ;;
+    hg5585f-ct-router)
+        LAN_IP="192.168.6.1"
+        IS_PON="0"
+        HAS_WIFI="1"
+        HAS_USB="0"
+        BASE_CONFIG="configs/an7581.config"
+        TARGET_PREFIX="airoha_an7581"
+        DEVICES="fiberhome_hg5585f-ct"
+        ;;
+    hg5585f-ct-pon)
+        LAN_IP="192.168.1.1"
+        IS_PON="1"
+        HAS_WIFI="1"
+        HAS_USB="1"
+        BASE_CONFIG="configs/an7581.config"
+        TARGET_PREFIX="airoha_an7581"
+        DEVICES="fiberhome_hg5585f-ct"
+        ;;
+    xg-040g-md-router)
+        LAN_IP="192.168.6.1"
+        IS_PON="0"
+        HAS_WIFI="0"
+        HAS_USB="0"
+        BASE_CONFIG="configs/an7581.config"
+        TARGET_PREFIX="airoha_an7581"
+        DEVICES="nokia_xg-040g-md-ubi"
+        ;;
     xg-040g-md-pon)
         LAN_IP="192.168.1.1"
         IS_PON="1"
@@ -114,9 +141,28 @@ if [ -f "./scripts/patch-luci-cpuusage.sh" ]; then
     bash ./scripts/patch-luci-cpuusage.sh || true
 fi
 
+apply_feed_patch() {
+    local feed_dir="$1"
+    local patch_file="$2"
+    local desc="$3"
+    local mode="${4:-optional}"
+    if (cd "$feed_dir" && git apply --check "$patch_file" 2>/dev/null); then
+        echo "--> Applying ${desc}..."
+        (cd "$feed_dir" && git apply "$patch_file")
+    elif patch -d "$feed_dir" -p1 -N --fuzz=2 --dry-run < "$patch_file" >/dev/null 2>&1; then
+        echo "--> Applying ${desc} (with fuzz<=2)..."
+        patch -d "$feed_dir" -p1 -N --fuzz=2 --no-backup-if-mismatch < "$patch_file"
+    elif [ "$mode" = "required" ]; then
+        echo "ERROR: Required patch failed to apply cleanly: ${desc} (${patch_file})" >&2
+        exit 1
+    else
+        echo "--> Skipping ${desc} (already absorbed upstream or context changed)"
+    fi
+}
+
 if [ -d "./feeds/luci" ] && [ -f "$OPENWRT_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch" ]; then
     if ! grep -q "waitOfflineThenReconnect" "./feeds/luci/modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js" 2>/dev/null; then
-        (cd feeds/luci && git apply --check "$OPENWRT_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch" && git apply "$OPENWRT_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch") || true
+        apply_feed_patch "feeds/luci" "$OPENWRT_DIR/patches/04-luci-flash-wait-offline-before-reconnect.patch" "LuCI flash wait-offline-before-reconnect patch"
     fi
     ./scripts/feeds install -p luci -f luci-mod-system || true
 fi
@@ -130,30 +176,86 @@ if [ -L "./package/feeds/packages/squeezelite" ]; then
     rm -f "./package/feeds/packages/squeezelite"
 fi
 
-# 4. 仅在光猫版中应用 PON 补丁；纯路由版剥离 PON 与 USB
+# 4. 仅在光猫版中应用 PON 补丁并迁移 Rust Makefile；纯路由版剥离 PON 与 USB
 if [ "$IS_PON" = "1" ]; then
     echo "--> Applying PON driver & userspace patches..."
     if [ -d "./feeds/pon_drivers" ] && [ -f "$OPENWRT_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" ]; then
-        (cd feeds/pon_drivers && git apply --check "$OPENWRT_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" 2>/dev/null && git apply "$OPENWRT_DIR/patches/01-pon-drivers-epon-laser-recovery.patch") || true
+        if ! grep -q "airoha_xpon_epon_recover_tx" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-main.c" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_drivers" "$OPENWRT_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" "EN7572 burst laser latch recovery patch to pon_drivers"
+        fi
+        ./scripts/feeds install -p pon_drivers -f || true
     fi
     if [ -d "./feeds/pon_drivers" ] && [ -f "$OPENWRT_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" ]; then
-        if ! grep -q "xgpon_rx_overrun_recovery" "./feeds/pon_drivers/airoha-xpon/src/xpon_mac/xgpon.c" 2>/dev/null; then
-            (cd feeds/pon_drivers && git apply --check "$OPENWRT_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" 2>/dev/null && git apply "$OPENWRT_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch") || true
+        if ! grep -q "rx_mbi_threshold = 3;" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-xgpon.c" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_drivers" "$OPENWRT_DIR/patches/05-pon-drivers-xgpon-rx-mbi-recovery.patch" "XG-PON O5 RX MBI FIFO overrun recovery default-on patch to pon_drivers" "required"
         fi
+        ./scripts/feeds install -p pon_drivers -f || true
     fi
-    ./scripts/feeds install -p pon_drivers -f || true
+    if [ -d "./feeds/pon_drivers" ] && [ -f "$OPENWRT_DIR/patches/09-pon-drivers-xgpon-o5-ranging-ack-fix.patch" ]; then
+        if ! grep -q "tx_sync=%d" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_drivers" "$OPENWRT_DIR/patches/09-pon-drivers-xgpon-o5-ranging-ack-fix.patch" "XG-PON O5 CUR_PIK_INDEX & TX_SYNC_READY ranging ACK fix to pon_drivers" "required"
+        fi
+        ./scripts/feeds install -p pon_drivers -f || true
+    fi
+    if [ -d "./feeds/pon_drivers" ] && [ -f "$OPENWRT_DIR/patches/10-pon-drivers-multicast-gem-rx-gate.patch" ]; then
+        if ! grep -q "multicast_gem_rx" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-ploam.c" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_drivers" "$OPENWRT_DIR/patches/10-pon-drivers-multicast-gem-rx-gate.patch" "XG-PON hitless hardware multicast GEM RX gate (default on) to pon_drivers" "required"
+        fi
+        ./scripts/feeds install -p pon_drivers -f || true
+    fi
+    if [ -d "./feeds/pon_drivers" ] && [ -f "$OPENWRT_DIR/patches/13-pon-drivers-reject-unsupported-modes.patch" ]; then
+        if ! grep -q "is not supported by this driver build" "./feeds/pon_drivers/airoha-xpon/src/airoha-xpon-mode.c" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_drivers" "$OPENWRT_DIR/patches/13-pon-drivers-reject-unsupported-modes.patch" "reject unsupported GPON and unstable AN7581 epon-1g modes in pon_drivers" "required"
+        fi
+        ./scripts/feeds install -p pon_drivers -f || true
+    fi
 
-    if [ -d "./feeds/pon_userspace" ]; then
-        for pfile in \
-            "02-pon-userspace-loid-padding-wire-view.patch" \
-            "03-pon-userspace-iptv-bridge-mac-fix.patch" \
-            "07-pon-userspace-ctc-preserve-all-vlans.patch" \
-            "08-pon-userspace-huawei-omci-me.patch"; do
-            if [ -f "$OPENWRT_DIR/patches/$pfile" ]; then
-                (cd feeds/pon_userspace && git apply --check "$OPENWRT_DIR/patches/$pfile" 2>/dev/null && git apply "$OPENWRT_DIR/patches/$pfile") || true
-            fi
+    if [ -d "./feeds/pon_userspace" ] && [ -f "$OPENWRT_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" ]; then
+        apply_feed_patch "feeds/pon_userspace" "$OPENWRT_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" "LOID padding & wire byte preview patch to pon_userspace"
+        ./scripts/feeds install -p pon_userspace -f || true
+    fi
+    if [ -d "./feeds/pon_userspace" ] && [ -f "$OPENWRT_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch" ]; then
+        apply_feed_patch "feeds/pon_userspace" "$OPENWRT_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch" "IPTV bridge MAC flipping root-fix patch to pon_userspace"
+        ./scripts/feeds install -p pon_userspace -f || true
+    fi
+    if [ -d "./feeds/pon_userspace" ] && [ -f "$OPENWRT_DIR/patches/07-pon-userspace-ctc-preserve-all-vlans.patch" ]; then
+        if ! grep -q "MAX_VLAN_OBJECTS" "./feeds/pon_userspace/airoha-pon-daemons/src/src/oam/ctc.rs" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_userspace" "$OPENWRT_DIR/patches/07-pon-userspace-ctc-preserve-all-vlans.patch" "CTC OAM preserve-all-VLANs patch (upstream pon-userspace PR #14)"
+        fi
+        ./scripts/feeds install -p pon_userspace -f || true
+    fi
+    if [ -d "./feeds/pon_userspace" ] && [ -f "$OPENWRT_DIR/patches/08-pon-userspace-huawei-omci-me.patch" ]; then
+        if ! grep -q "CLASS_VENDOR_65346" "./feeds/pon_userspace/airoha-pon-daemons/src/src/omci/schema.rs" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_userspace" "$OPENWRT_DIR/patches/08-pon-userspace-huawei-omci-me.patch" "Huawei OLT OMCI vendor ME & ANI-G patch (upstream pon-userspace PR #17)"
+        fi
+        ./scripts/feeds install -p pon_userspace -f || true
+    fi
+    if [ -d "./feeds/pon_userspace" ] && [ -f "$OPENWRT_DIR/patches/11-pon-userspace-huawei-omci-extended-create-and-pm-me.patch" ]; then
+        if ! grep -q "CLASS_VENDOR_350" "./feeds/pon_userspace/airoha-pon-daemons/src/src/omci/schema.rs" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_userspace" "$OPENWRT_DIR/patches/11-pon-userspace-huawei-omci-extended-create-and-pm-me.patch" "Huawei MA5800 OMCI extended CREATE, PM MEs & vendor MEs 350/373 to pon_userspace"
+        fi
+        ./scripts/feeds install -p pon_userspace -f || true
+    fi
+    if [ -d "./feeds/pon_userspace" ] && [ -f "$OPENWRT_DIR/patches/12-pon-userspace-multicast-gem-rx-and-iptv-qos.patch" ]; then
+        if ! grep -q "multicast_gem_rx" "./feeds/pon_userspace/airoha-ponctl/files/pon.init" 2>/dev/null; then
+            apply_feed_patch "feeds/pon_userspace" "$OPENWRT_DIR/patches/12-pon-userspace-multicast-gem-rx-and-iptv-qos.patch" "Multicast GEM RX UCI/LuCI & enhanced luci-app-iptv (802.1p QoS) to pon_userspace"
+        fi
+        ./scripts/feeds install -p pon_userspace -f || true
+    fi
+
+    # 4.1 适配 immortalwrt/packages 移除 lang/rust：将 pon_userspace 的 Rust 包迁移至核心 include/rust-package.mk
+    if [ -d "./feeds/pon_userspace" ] && [ ! -f "./feeds/packages/lang/rust/rust-package.mk" ] && [ -f "./include/rust-package.mk" ]; then
+        echo "--> Migrating pon_userspace Rust Makefiles to core include/rust-package.mk..."
+        for mk in ./feeds/pon_userspace/airoha-pon-daemons/Makefile ./feeds/pon_userspace/airoha-ponctl/Makefile; do
+            [ -f "$mk" ] || continue
+            sed -i \
+                -e '/^PKG_BUILD_DEPENDS:=rust\/host$/d' \
+                -e 's|^include \$(TOPDIR)/feeds/packages/lang/rust/rust-package\.mk$|PKG_SKIP_DOWNLOAD:=1\ninclude $(INCLUDE_DIR)/rust-package.mk|' \
+                -e 's|\$(RUST_ARCH_DEPENDS)|$(RUST_PKG_DEPENDS)|g' \
+                "$mk"
         done
         ./scripts/feeds install -p pon_userspace -f || true
+        rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
     fi
 else
     echo "--> Stripping PON and USB from $VARIANT router build..."
@@ -169,7 +271,7 @@ else
         2>/dev/null || true
 
     case "$VARIANT" in
-        hg5585f-cu-router)
+        hg5585f-cu-router|hg5585f-ct-router)
             # 修改 an7581.mk 中 fiberhome_hg5585f-common，移除 PON 与 USB 依赖包
             python3 - <<'PYEOF'
 from pathlib import Path
@@ -193,10 +295,16 @@ new_pkgs = (
 mk_path.write_text(text[:m.start(2)] + new_pkgs + text[m.end(2):], encoding="utf-8")
 PYEOF
 
-            # 在 HG5585F-CU DTS 末尾禁用光口与 USB 控制器节点
-            CU_DTS="target/linux/airoha/dts/an7581-fiberhome-hg5585f-cu.dts"
-            if ! grep -q "pure-router-disable-pon-usb" "$CU_DTS"; then
-                cat >> "$CU_DTS" <<'DTSEOF'
+            # 在对应 HG5585F DTS 末尾禁用光口与 USB 控制器节点
+            if [ "$VARIANT" = "hg5585f-cu-router" ]; then
+                HG_DTS="target/linux/airoha/dts/an7581-fiberhome-hg5585f-cu.dts"
+                BOARD_MATCH="fiberhome,hg5585f-cu)"
+            else
+                HG_DTS="target/linux/airoha/dts/an7581-fiberhome-hg5585f-ct.dts"
+                BOARD_MATCH="fiberhome,hg5585f-ct)"
+            fi
+            if ! grep -q "pure-router-disable-pon-usb" "$HG_DTS"; then
+                cat >> "$HG_DTS" <<'DTSEOF'
 
 /* pure-router-disable-pon-usb */
 &hg5585f_bosa {
@@ -229,25 +337,102 @@ PYEOF
 DTSEOF
             fi
 
-            # 将 HG5585F-CU 默认网口分配改为 lan1=WAN, lan2~lan4=LAN
+            # 将对应 HG5585F 默认网口分配改为 lan1=WAN, lan2~lan4=LAN
+            python3 - "$BOARD_MATCH" <<'PYEOF'
+from pathlib import Path
+import sys
+
+board_match = sys.argv[1]
+net_path = Path("target/linux/airoha/an7581/base-files/etc/board.d/02_network")
+text = net_path.read_text(encoding="utf-8")
+old = 'ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "pon0"'
+idx = text.find(board_match)
+if idx == -1:
+    raise SystemExit(f"Failed to find {board_match} in 02_network")
+esac_idx = text.find("esac", idx)
+if esac_idx == -1:
+    raise SystemExit(f"Failed to find closing esac for {board_match} in 02_network")
+block = text[idx:esac_idx]
+if block.count(old) != 1:
+    raise SystemExit(f"Expected exactly 1 default lan/wan line in {board_match} block, found {block.count(old)}")
+new_block = block.replace(old, 'ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "lan1"', 1)
+net_path.write_text(text[:idx] + new_block + text[esac_idx:], encoding="utf-8")
+PYEOF
+            ;;
+        xg-040g-md-router)
+            # 修改 an7581.mk 中 nokia_xg-040g-md-common，移除 PON 与 USB 依赖包
+            python3 - <<'PYEOF'
+from pathlib import Path
+import re
+
+mk_path = Path("target/linux/airoha/image/an7581.mk")
+text = mk_path.read_text(encoding="utf-8")
+pattern = re.compile(
+    r"(define Device/nokia_xg-040g-md-common.*?DEVICE_PACKAGES := )(.*?)(\nendef)",
+    re.DOTALL,
+)
+m = pattern.search(text)
+if not m:
+    raise SystemExit("Failed to find Device/nokia_xg-040g-md-common in an7581.mk")
+
+new_pkgs = "kmod-gpio-button-hotplug kmod-leds-gpio kmod-phy-airoha-en8811h"
+mk_path.write_text(text[:m.start(2)] + new_pkgs + text[m.end(2):], encoding="utf-8")
+PYEOF
+
+            # 在 XG-040G-MD UBI DTS 末尾禁用光模块/PON 与 USB 节点（AN7581 无 &usb_phy 节点）
+            MD_DTS="target/linux/airoha/dts/an7581-nokia_xg-040g-md-ubi.dts"
+            if ! grep -q "pure-router-disable-pon-usb" "$MD_DTS"; then
+                cat >> "$MD_DTS" <<'DTSEOF'
+
+/* pure-router-disable-pon-usb */
+&en7572 {
+	status = "disabled";
+};
+
+&i2c0 {
+	status = "disabled";
+};
+
+&pon_pcs {
+	status = "disabled";
+};
+
+&xpon_mac {
+	status = "disabled";
+};
+
+&gdm2 {
+	status = "disabled";
+};
+
+&usb0 {
+	status = "disabled";
+};
+
+&usb1 {
+	status = "disabled";
+};
+DTSEOF
+            fi
+
+            # 将 XG-040G-MD 默认网口分配改为 lan1(2.5G)=WAN, lan2~lan4(1G)=LAN
             python3 - <<'PYEOF'
 from pathlib import Path
 
 net_path = Path("target/linux/airoha/an7581/base-files/etc/board.d/02_network")
 text = net_path.read_text(encoding="utf-8")
 old = 'ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "pon0"'
-# 仅替换 fiberhome,hg5585f-cu 区块内的默认分支
-cu_idx = text.find("fiberhome,hg5585f-cu)")
-if cu_idx == -1:
-    raise SystemExit("Failed to find fiberhome,hg5585f-cu in 02_network")
-sub_end = text.find(";;", cu_idx)
-# 找第二个 ;; (外层 case 结束)
-sub_end = text.find(";;", sub_end + 2)
-cu_block = text[cu_idx:sub_end]
-if old not in cu_block:
-    raise SystemExit("Failed to find default lan/wan line in hg5585f-cu block")
-new_block = cu_block.replace(old, 'ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "lan1"', 1)
-net_path.write_text(text[:cu_idx] + new_block + text[sub_end:], encoding="utf-8")
+md_idx = text.find("nokia,xg-040g-md-ubi")
+if md_idx == -1:
+    raise SystemExit("Failed to find nokia,xg-040g-md-ubi in 02_network")
+esac_idx = text.find("esac", md_idx)
+if esac_idx == -1:
+    raise SystemExit("Failed to find closing esac for nokia,xg-040g-md-ubi in 02_network")
+md_block = text[md_idx:esac_idx]
+if md_block.count(old) != 1:
+    raise SystemExit(f"Expected exactly 1 default lan/wan line in nokia,xg-040g-md-ubi block, found {md_block.count(old)}")
+new_block = md_block.replace(old, 'ucidef_set_interfaces_lan_wan "lan2 lan3 lan4" "lan1"', 1)
+net_path.write_text(text[:md_idx] + new_block + text[esac_idx:], encoding="utf-8")
 PYEOF
             ;;
         xg-040g-mf-router)
@@ -327,7 +512,7 @@ PYEOF
     esac
 fi
 
-# 5. 无无线机型彻底清理 files/ 中的无线配置与脚本
+# 5. 无无线机型彻底清理 files/ 中的无线配置与脚本；AN7583 清理无用的 EN7581 NPU 固件
 if [ "$HAS_WIFI" = "0" ]; then
     echo "--> Stripping wireless files for non-Wi-Fi device..."
     rm -rf \
@@ -336,6 +521,14 @@ if [ "$HAS_WIFI" = "0" ]; then
         ./files/etc/init.d/mt7916-an-eeprom \
         ./files/etc/hotplug.d/net/99-mt7916-cpu-affinity \
         ./files/usr/libexec/mt7916-cpu-affinity.sh \
+        2>/dev/null || true
+fi
+
+if [ "$TARGET_PREFIX" = "airoha_an7583" ]; then
+    echo "--> Removing unused EN7581 NPU firmware blobs for AN7583..."
+    rm -f \
+        ./files/lib/firmware/airoha/en7581_npu_data.bin \
+        ./files/lib/firmware/airoha/en7581_npu_rv32.bin \
         2>/dev/null || true
 fi
 
@@ -410,6 +603,8 @@ drop_prefixes = (
     "CONFIG_PACKAGE_sing-box",
     "CONFIG_PACKAGE_momo",
     "CONFIG_PACKAGE_msd_lite",
+    "CONFIG_MODULE_DEFAULT_luci-app-iptv",
+    "CONFIG_MODULE_DEFAULT_luci-i18n-iptv-zh-cn",
 )
 
 if has_wifi == "0":
@@ -445,6 +640,8 @@ if is_pon == "0":
         "CONFIG_PACKAGE_airoha-pon",
         "CONFIG_PACKAGE_luci-app-pon",
         "CONFIG_PACKAGE_luci-i18n-pon-zh-cn",
+        "CONFIG_MODULE_DEFAULT_airoha-ponctl",
+        "CONFIG_MODULE_DEFAULT_kmod-airoha-xpon",
     )
 
 lines = []
@@ -513,6 +710,15 @@ if is_pon == "1":
         "airoha-ponctl", "airoha-pond", "airoha-pon-debug",
     ):
         lines.append(f"CONFIG_PACKAGE_{pkg}=y")
+    lines.append("")
+    lines.append("# Core prebuilt Rust toolchain for pon_userspace (immortalwrt/packages removed lang/rust)")
+    lines.append("CONFIG_DEVEL=y")
+    lines.append("CONFIG_RUST_TOOLCHAINOPTS=y")
+    lines.append("CONFIG_RUST_TOOLCHAIN_PREBUILT=y")
+    lines.append("# CONFIG_KERNEL_RUST is not set")
+    lines.append("# CONFIG_BUILD_BINDGEN is not set")
+    lines.append("# CONFIG_USE_CBINDGEN is not set")
+    lines.append("# CONFIG_USE_CORROSION is not set")
 else:
     lines.append("")
     lines.append("# Disable PON stack for pure router")
@@ -562,7 +768,17 @@ else
     grep -q '^CONFIG_PACKAGE_kmod-airoha-xpon=y$' .config
     grep -q '^CONFIG_PACKAGE_airoha-pond=y$' .config
     grep -q '^CONFIG_PACKAGE_airoha-ponctl=y$' .config
+    grep -q '^CONFIG_PACKAGE_airoha-pon-debug=y$' .config
+    grep -q '^CONFIG_RUST_TOOLCHAIN_PREBUILT=y$' .config
 fi
+case "$VARIANT" in
+    hg5585f-ct-*)
+        grep -q '^CONFIG_PACKAGE_kmod-phy-maxlinear=y$' .config
+        ;;
+    xg-040g-md-*|xg-040g-mf-*)
+        grep -q '^CONFIG_PACKAGE_kmod-phy-airoha-en8811h=y$' .config
+        ;;
+esac
 if [ "$HAS_USB" = "0" ]; then
     ! grep -q '^CONFIG_PACKAGE_kmod-usb3=y$' .config
     ! grep -q '^CONFIG_PACKAGE_kmod-usb-storage=y$' .config
