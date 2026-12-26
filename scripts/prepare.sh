@@ -773,10 +773,10 @@ else
 fi
 case "$VARIANT" in
     hg5585f-ct-*)
-        grep -q '^CONFIG_PACKAGE_kmod-phy-maxlinear=y$' .config
+        grep -qE '^CONFIG_PACKAGE_kmod-phy-maxlinear=[ym]$' .config
         ;;
     xg-040g-md-*|xg-040g-mf-*)
-        grep -q '^CONFIG_PACKAGE_kmod-phy-airoha-en8811h=y$' .config
+        grep -qE '^CONFIG_PACKAGE_kmod-phy-airoha-en8811h=[ym]$' .config
         ;;
 esac
 if [ "$HAS_USB" = "0" ]; then
